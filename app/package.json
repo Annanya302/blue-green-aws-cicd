@@ -1,0 +1,10 @@
+{
+  "name": "bluegreen-demo-app",
+  "version": "1.0.0",
+  "description": "Demo app for the Blue-Green CI/CD project on AWS",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "license": "ISC"
+}

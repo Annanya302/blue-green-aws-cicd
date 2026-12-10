@@ -33,3 +33,8 @@ npm-debug.log*
 .idea/
 .DS_Store
 Thumbs.db
+# Terraform backend settings (per-machine)
+backend.hcl
+
+# Terraform backend settings (per-machine)
+backend.hcl

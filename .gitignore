@@ -1,0 +1,35 @@
+# ---------- Terraform ----------
+# Local provider plugins and cache (re-downloaded by "terraform init")
+.terraform/
+# State files: they map your code to real AWS resources and can hold sensitive data
+*.tfstate
+*.tfstate.*
+# Crash logs and saved plans
+crash.log
+crash.*.log
+*.tfplan
+tfplan
+# Variable files that may contain private values
+*.tfvars
+*.tfvars.json
+!example.tfvars
+# NOTE: .terraform.lock.hcl is deliberately NOT ignored. We commit it.
+
+# ---------- Secrets ----------
+.env
+.env.*
+*.pem
+*.key
+*.ppk
+credentials
+.aws/
+
+# ---------- Node.js ----------
+node_modules/
+npm-debug.log*
+
+# ---------- Editors / OS ----------
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

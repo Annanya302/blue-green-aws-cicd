@@ -22,3 +22,18 @@ output "green_instance_id" {
   description = "Instance ID of the Green server"
   value       = aws_instance.app["green"].id
 }
+
+output "alb_dns_name" {
+  description = "Public DNS name of the load balancer"
+  value       = aws_lb.main.dns_name
+}
+
+output "listener_arn" {
+  description = "ARN of the HTTP listener (the pipeline changes its target)"
+  value       = aws_lb_listener.http.arn
+}
+
+output "target_group_arns" {
+  description = "ARNs of the Blue and Green target groups"
+  value       = { for env, tg in aws_lb_target_group.app : env => tg.arn }
+}

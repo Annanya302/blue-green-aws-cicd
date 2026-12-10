@@ -52,3 +52,43 @@ variable "app_port" {
     error_message = "app_port must be between 1025 and 65535."
   }
 }
+
+variable "health_check_path" {
+  description = "URL path the ALB calls to check a server's health"
+  type        = string
+
+  validation {
+    condition     = startswith(var.health_check_path, "/")
+    error_message = "health_check_path must start with /."
+  }
+}
+
+variable "health_check_interval_seconds" {
+  description = "Seconds between ALB health checks"
+  type        = number
+
+  validation {
+    condition     = var.health_check_interval_seconds >= 5 && var.health_check_interval_seconds <= 300
+    error_message = "health_check_interval_seconds must be between 5 and 300."
+  }
+}
+
+variable "health_check_healthy_threshold" {
+  description = "Consecutive successful checks before a target is healthy"
+  type        = number
+
+  validation {
+    condition     = var.health_check_healthy_threshold >= 2 && var.health_check_healthy_threshold <= 10
+    error_message = "health_check_healthy_threshold must be between 2 and 10."
+  }
+}
+
+variable "deregistration_delay_seconds" {
+  description = "Seconds the ALB lets in-flight requests finish when a target is removed"
+  type        = number
+
+  validation {
+    condition     = var.deregistration_delay_seconds >= 0 && var.deregistration_delay_seconds <= 3600
+    error_message = "deregistration_delay_seconds must be between 0 and 3600."
+  }
+}

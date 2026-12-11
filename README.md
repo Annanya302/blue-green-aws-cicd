@@ -1,16 +1,24 @@
-# Blue-Green CI/CD Pipeline for a Production Web Application on AWS
+# Blue-Green CI/CD Pipeline for a Static Web App on AWS
 
-Academic project demonstrating zero-downtime blue-green deployment on AWS.
+Zero-downtime blue-green deployment of a static website on AWS.
 
 ## Stack
-AWS (VPC, EC2, ALB), Terraform, Docker Engine on EC2, GitHub Actions,
-SSM Session Manager / Run Command, IAM + GitHub OIDC, CloudWatch,
-Node.js + Express.
+AWS (VPC, EC2, ALB), Terraform, Docker (official nginx image) on EC2,
+GitHub Actions, SSM Run Command, IAM + GitHub OIDC, CloudWatch.
+
+## How it works
+- Two identical servers: Blue and Green, each with its own ALB target group.
+- The ALB listener points at one target group (the live one).
+- A deployment installs a Git tag (v1, v2...) on the idle server,
+  checks it, then switches the listener. Rollback = switch back.
 
 ## Status
-- [x] Phase 1: Foundation and local setup
-- [ ] Phase 2: Demo application and Dockerfile
+- [x] Network, servers, ALB, target groups, listener
+- [ ] GitHub OIDC role
+- [ ] GitHub Actions workflow
+- [ ] CloudWatch monitoring
 
 ## Security notes
-- No AWS access keys are stored in this repository.
-- Terraform state and secrets are excluded via .gitignore.
+- No AWS access keys are stored anywhere. GitHub uses OIDC.
+- No SSH. Servers are managed with SSM.
+- Terraform state, tfvars and backend.hcl are excluded via .gitignore.

@@ -1,19 +1,16 @@
 # ---------- Terraform ----------
-# Local provider plugins and cache (re-downloaded by "terraform init")
 .terraform/
-# State files: they map your code to real AWS resources and can hold sensitive data
 *.tfstate
 *.tfstate.*
-# Crash logs and saved plans
 crash.log
 crash.*.log
 *.tfplan
 tfplan
-# Variable files that may contain private values
 *.tfvars
 *.tfvars.json
 !example.tfvars
-# NOTE: .terraform.lock.hcl is deliberately NOT ignored. We commit it.
+backend.hcl
+# .terraform.lock.hcl is deliberately NOT ignored. We commit it.
 
 # ---------- Secrets ----------
 .env
@@ -24,7 +21,7 @@ tfplan
 credentials
 .aws/
 
-# ---------- Node.js ----------
+# ---------- Node.js (leftovers) ----------
 node_modules/
 npm-debug.log*
 
@@ -33,8 +30,3 @@ npm-debug.log*
 .idea/
 .DS_Store
 Thumbs.db
-# Terraform backend settings (per-machine)
-backend.hcl
-
-# Terraform backend settings (per-machine)
-backend.hcl

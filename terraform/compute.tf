@@ -1,4 +1,3 @@
-# Blue goes in the first public subnet (AZ a), Green in the second (AZ b)
 locals {
   environments = {
     blue  = 0
@@ -6,7 +5,6 @@ locals {
   }
 }
 
-# Latest Amazon Linux 2023 AMI ID, published by AWS as a public SSM parameter
 data "aws_ssm_parameter" "al2023_ami" {
   name = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
 }
@@ -21,7 +19,6 @@ resource "aws_instance" "app" {
   iam_instance_profile        = aws_iam_instance_profile.ec2_ssm.name
   associate_public_ip_address = true
 
-  # IMDSv2 only: a session token is required to read instance metadata
   metadata_options {
     http_endpoint               = "enabled"
     http_tokens                 = "required"
@@ -34,7 +31,6 @@ resource "aws_instance" "app" {
     encrypted   = true
   }
 
-  # Runs once at first boot: install Docker and Git, start Docker
   user_data = <<-EOF
     #!/bin/bash
     set -euxo pipefail
@@ -50,8 +46,6 @@ resource "aws_instance" "app" {
   }
 
   lifecycle {
-    # AWS publishes new AMIs regularly. Without this, a future plan would
-    # want to REPLACE the servers just because a newer AMI exists.
     ignore_changes = [ami]
   }
 }

@@ -1,9 +1,7 @@
-# Ask AWS which Availability Zones exist in this region
 data "aws_availability_zones" "available" {
   state = "available"
 }
 
-# ---------- VPC ----------
 resource "aws_vpc" "main" {
   cidr_block           = var.vpc_cidr
   enable_dns_support   = true
@@ -14,7 +12,6 @@ resource "aws_vpc" "main" {
   }
 }
 
-# ---------- Public subnets (one per AZ) ----------
 resource "aws_subnet" "public" {
   count = length(var.public_subnet_cidrs)
 
@@ -28,7 +25,6 @@ resource "aws_subnet" "public" {
   }
 }
 
-# ---------- Internet Gateway ----------
 resource "aws_internet_gateway" "main" {
   vpc_id = aws_vpc.main.id
 
@@ -37,7 +33,6 @@ resource "aws_internet_gateway" "main" {
   }
 }
 
-# ---------- Public route table ----------
 resource "aws_route_table" "public" {
   vpc_id = aws_vpc.main.id
 
@@ -51,7 +46,6 @@ resource "aws_route_table" "public" {
   }
 }
 
-# Attach the route table to each public subnet
 resource "aws_route_table_association" "public" {
   count = length(aws_subnet.public)
 

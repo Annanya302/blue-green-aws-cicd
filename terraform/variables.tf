@@ -44,7 +44,7 @@ variable "root_volume_size_gb" {
 }
 
 variable "app_port" {
-  description = "Port the Docker container listens on"
+  description = "Port the Docker container is published on"
   type        = number
 
   validation {

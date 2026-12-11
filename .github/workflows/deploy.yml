@@ -1,0 +1,191 @@
+name: Blue-Green Deploy
+
+on:
+  push:
+    branches: [main]
+    paths: ["webapp/**"]
+  workflow_dispatch:
+    inputs:
+      simulate_failure:
+        description: "Force the post-switch check to fail (rollback demo)"
+        type: boolean
+        default: false
+
+permissions:
+  id-token: write
+  contents: read
+
+# Never run two deployments at the same time
+concurrency:
+  group: bluegreen-deploy
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-south-1
+  PROJECT: bluegreen
+
+jobs:
+  deploy:
+    name: Deploy to the idle server, switch, verify
+    runs-on: ubuntu-latest
+
+    steps:
+      # 1. Get the code of this commit
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # 2. Log in to AWS with OIDC (no stored keys)
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Verify AWS identity
+        shell: bash
+        run: aws sts get-caller-identity
+
+      # 3. Read the version text from the app
+      - name: Read version from the app
+        shell: bash
+        run: |
+          VERSION=$(grep -oE 'Version v[0-9]+(\.[0-9]+)*' webapp/index.html | head -n1)
+          if [ -z "$VERSION" ]; then
+            echo "No 'Version vN' text found in webapp/index.html"
+            exit 1
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "Deploying: $VERSION"
+
+      # 4. Ask AWS which side is live and which is idle
+      - name: Find live and idle slots
+        shell: bash
+        run: |
+          ALB_ARN=$(aws elbv2 describe-load-balancers --names "${PROJECT}-alb" --query 'LoadBalancers[0].LoadBalancerArn' --output text)
+          ALB_DNS=$(aws elbv2 describe-load-balancers --names "${PROJECT}-alb" --query 'LoadBalancers[0].DNSName' --output text)
+          LISTENER_ARN=$(aws elbv2 describe-listeners --load-balancer-arn "$ALB_ARN" --query 'Listeners[?Port==`80`]|[0].ListenerArn' --output text)
+          LIVE_TG=$(aws elbv2 describe-listeners --listener-arns "$LISTENER_ARN" --query 'Listeners[0].DefaultActions[0].TargetGroupArn' --output text)
+
+          if [[ "$LIVE_TG" == *"${PROJECT}-blue-tg"* ]]; then
+            LIVE=blue; IDLE=green
+          else
+            LIVE=green; IDLE=blue
+          fi
+
+          IDLE_TG=$(aws elbv2 describe-target-groups --names "${PROJECT}-${IDLE}-tg" --query 'TargetGroups[0].TargetGroupArn' --output text)
+          INSTANCE_ID=$(aws ec2 describe-instances --filters "Name=tag:Environment,Values=${IDLE}" "Name=instance-state-name,Values=running" --query 'Reservations[0].Instances[0].InstanceId' --output text)
+
+          if [ -z "$INSTANCE_ID" ] || [ "$INSTANCE_ID" = "None" ]; then
+            echo "Could not find a running ${IDLE} instance"
+            exit 1
+          fi
+
+          echo "Live: $LIVE | Idle: $IDLE | Idle instance: $INSTANCE_ID"
+          {
+            echo "ALB_DNS=$ALB_DNS"
+            echo "LISTENER_ARN=$LISTENER_ARN"
+            echo "LIVE_TG=$LIVE_TG"
+            echo "IDLE_TG=$IDLE_TG"
+            echo "LIVE=$LIVE"
+            echo "IDLE=$IDLE"
+            echo "INSTANCE_ID=$INSTANCE_ID"
+          } >> "$GITHUB_ENV"
+
+      # 5. Deploy to the idle server over SSM, then check it locally
+      - name: Deploy to the idle server
+        shell: bash
+        run: |
+          PARAMS=$(jq -n \
+            --arg repo "https://github.com/${GITHUB_REPOSITORY}.git" \
+            --arg sha "$GITHUB_SHA" \
+            --arg ver "$VERSION" \
+            '{commands: [
+              "set -e",
+              "export HOME=/root",
+              "rm -rf /opt/webapp-new",
+              ("git clone --quiet " + $repo + " /opt/webapp-new"),
+              ("git -C /opt/webapp-new checkout --quiet " + $sha),
+              "rm -rf /opt/webapp",
+              "mv /opt/webapp-new /opt/webapp",
+              "docker pull -q nginx:alpine > /dev/null",
+              "docker rm -f web || true",
+              "docker run -d --name web --restart unless-stopped -p 3000:80 -v /opt/webapp/webapp:/usr/share/nginx/html:ro nginx:alpine > /dev/null",
+              "sleep 3",
+              ("curl -fsS http://127.0.0.1:3000/ | grep -F \"" + $ver + "\" > /dev/null"),
+              "echo DEPLOY_OK"
+            ]}')
+
+          CMD_ID=$(aws ssm send-command \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name "AWS-RunShellScript" \
+            --parameters "$PARAMS" \
+            --comment "Blue-green deploy $VERSION to $IDLE" \
+            --query "Command.CommandId" --output text)
+          echo "SSM command: $CMD_ID"
+
+          sleep 5
+          STATUS=Pending
+          for i in $(seq 1 40); do
+            STATUS=$(aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$INSTANCE_ID" --query Status --output text 2>/dev/null || echo Pending)
+            echo "SSM status: $STATUS"
+            case "$STATUS" in
+              Success) break ;;
+              Failed|Cancelled|TimedOut|Cancelling)
+                echo "----- Server output -----"
+                aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$INSTANCE_ID" --query StandardOutputContent --output text
+                echo "----- Server errors -----"
+                aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$INSTANCE_ID" --query StandardErrorContent --output text
+                echo "Deploy to $IDLE failed. The live site ($LIVE) was NOT touched."
+                exit 1
+                ;;
+            esac
+            sleep 5
+          done
+
+          if [ "$STATUS" != "Success" ]; then
+            echo "Timed out waiting for the deploy. The live site ($LIVE) was NOT touched."
+            exit 1
+          fi
+          echo "$IDLE now runs $VERSION (checked locally on the server)"
+
+      # 6. Switch traffic, verify through the ALB, roll back on failure
+      - name: Switch traffic, verify, roll back if needed
+        shell: bash
+        env:
+          SIMULATE: ${{ inputs.simulate_failure }}
+        run: |
+          echo "Switching listener to $IDLE..."
+          aws elbv2 modify-listener --listener-arn "$LISTENER_ARN" \
+            --default-actions "Type=forward,TargetGroupArn=$IDLE_TG" \
+            --query 'Listeners[0].DefaultActions[0].TargetGroupArn' --output text
+
+          EXPECT="$VERSION"
+          ATTEMPTS=18
+          if [ "$SIMULATE" = "true" ]; then
+            echo "SIMULATED FAILURE: expecting text that will never appear"
+            EXPECT="SIMULATED-FAILURE-TEXT"
+            ATTEMPTS=4
+          fi
+
+          OK=false
+          for i in $(seq 1 "$ATTEMPTS"); do
+            BODY=$(curl -fsS --max-time 5 "http://$ALB_DNS/" || true)
+            if [[ "$BODY" == *"$EXPECT"* ]]; then
+              OK=true
+              break
+            fi
+            echo "Attempt $i/$ATTEMPTS: live page does not show '$EXPECT' yet"
+            sleep 5
+          done
+
+          if [ "$OK" != "true" ]; then
+            echo "===== VERIFICATION FAILED: ROLLING BACK to $LIVE ====="
+            aws elbv2 modify-listener --listener-arn "$LISTENER_ARN" \
+              --default-actions "Type=forward,TargetGroupArn=$LIVE_TG" \
+              --query 'Listeners[0].DefaultActions[0].TargetGroupArn' --output text
+            echo "Traffic is back on $LIVE."
+            exit 1
+          fi
+
+          echo "===== SUCCESS: $IDLE is live and serving $VERSION ====="
+          echo "Previous side ($LIVE) is untouched and ready for rollback."

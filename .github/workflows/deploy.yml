@@ -34,6 +34,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # TEMPORARY DEBUG: print the identity claims GitHub sends to AWS.
+      # Delete this step once the login works.
+      - name: Debug OIDC token claims
+        shell: bash
+        run: |
+          TOKEN=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" | jq -r .value)
+          echo "$TOKEN" | python3 -c "import sys,json,base64; t=sys.stdin.read().strip().split('.')[1]; t+='='*(-len(t)%4); c=json.loads(base64.urlsafe_b64decode(t)); print(json.dumps({k:c.get(k) for k in ['sub','aud','iss','repository','ref','job_workflow_ref']},indent=2))"
+
       # 2. Log in to AWS with OIDC (no stored keys)
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4

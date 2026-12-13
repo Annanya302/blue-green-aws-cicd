@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths: ["webapp/**"]
   workflow_dispatch:
+
 permissions:
   id-token: write
   contents: read
@@ -27,14 +28,6 @@ jobs:
       # 1. Get the code of this commit
       - name: Checkout
         uses: actions/checkout@v4
-
-      # TEMPORARY DEBUG: print the identity claims GitHub sends to AWS.
-      # Delete this step once the login works.
-      - name: Debug OIDC token claims
-        shell: bash
-        run: |
-          TOKEN=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" | jq -r .value)
-          echo "$TOKEN" | python3 -c "import sys,json,base64; t=sys.stdin.read().strip().split('.')[1]; t+='='*(-len(t)%4); c=json.loads(base64.urlsafe_b64decode(t)); print(json.dumps({k:c.get(k) for k in ['sub','aud','iss','repository','ref','job_workflow_ref']},indent=2))"
 
       # 2. Log in to AWS with OIDC (no stored keys)
       - name: Configure AWS credentials
@@ -150,8 +143,6 @@ jobs:
           fi
           echo "$IDLE now runs $VERSION (checked locally on the server)"
 
-      # 6. Switch traffic, verify through the ALB, roll back on failure
-      
       # 6. Switch traffic, verify actual health, and roll back on failure
       - name: Switch traffic, verify, roll back if needed
         shell: bash
@@ -170,7 +161,9 @@ jobs:
 
             if ! aws elbv2 modify-listener \
               --listener-arn "$LISTENER_ARN" \
-              --default-actions "Type=forward,TargetGroupArn=$LIVE_TG"; then
+              --default-actions "Type=forward,TargetGroupArn=$LIVE_TG" \
+              --query 'Listeners[0].DefaultActions[0].TargetGroupArn' \
+              --output text; then
               echo "ERROR: Could not restore previous traffic."
               exit 1
             fi
@@ -192,29 +185,28 @@ jobs:
 
           handle_error() {
             local rc=$?
-
-            if [[ "$TRAFFIC_SWITCHED" == "true" && \
-                  "$ROLLBACK_IN_PROGRESS" != "true" ]]; then
+            if [[ "$TRAFFIC_SWITCHED" == "true" && "$ROLLBACK_IN_PROGRESS" != "true" ]]; then
               rollback "Unexpected command failure (exit code $rc)"
             fi
-
             exit "$rc"
           }
 
           trap 'handle_error' ERR
 
           echo "Switching traffic to $IDLE..."
-
           aws elbv2 modify-listener \
             --listener-arn "$LISTENER_ARN" \
-            --default-actions "Type=forward,TargetGroupArn=$IDLE_TG"
+            --default-actions "Type=forward,TargetGroupArn=$IDLE_TG" \
+            --query 'Listeners[0].DefaultActions[0].TargetGroupArn' \
+            --output text
 
           TRAFFIC_SWITCHED=true
-
           echo "Traffic switched to $IDLE."
 
           OK=false
-          ATTEMPTS=30
+          ATTEMPTS=30     # 30 x 5 s = 150 s maximum
+          MAX_BAD=3       # roll back after 3 bad checks in a row (about 15 s)
+          BAD_STREAK=0
 
           for i in $(seq 1 "$ATTEMPTS"); do
 
@@ -223,33 +215,18 @@ jobs:
               --query 'TargetHealthDescriptions[0].TargetHealth.State' \
               --output text)
 
-            HTTP_STATUS=$(curl -sS \
-              -o response.html \
-              -w '%{http_code}' \
-              --max-time 5 \
-              "http://$ALB_DNS/" || true)
-
+            HTTP_STATUS=$(curl -sS -o response.html -w '%{http_code}' \
+              --max-time 5 "http://$ALB_DNS/" || true)
             [ -n "$HTTP_STATUS" ] || HTTP_STATUS=000
 
             VERSION_OK=false
-
             if grep -Fq "$VERSION" response.html 2>/dev/null; then
               VERSION_OK=true
             fi
 
-            echo "Attempt $i/$ATTEMPTS"
-            echo "Target health: $TARGET_STATUS"
-            echo "HTTP status: $HTTP_STATUS"
-            echo "Version found: $VERSION_OK"
+            echo "Attempt $i/$ATTEMPTS | target=$TARGET_STATUS | http=$HTTP_STATUS | version-found=$VERSION_OK"
 
-            if [ "$HTTP_STATUS" = "500" ]; then
-              rollback "Application returned HTTP 500"
-            fi
-
-            if [ "$TARGET_STATUS" = "unhealthy" ]; then
-              rollback "ALB target is unhealthy"
-            fi
-
+            # Success: healthy target, HTTP 200, correct version
             if [ "$TARGET_STATUS" = "healthy" ] && \
                [ "$HTTP_STATUS" = "200" ] && \
                [ "$VERSION_OK" = "true" ]; then
@@ -257,16 +234,25 @@ jobs:
               break
             fi
 
-            echo "Waiting for application health..."
+            # Failure signals: unhealthy target OR any HTTP code other than 200
+            if [ "$TARGET_STATUS" = "unhealthy" ] || [ "$HTTP_STATUS" != "200" ]; then
+              BAD_STREAK=$((BAD_STREAK + 1))
+              echo "Bad check $BAD_STREAK/$MAX_BAD"
+            else
+              BAD_STREAK=0
+            fi
+
+            if [ "$BAD_STREAK" -ge "$MAX_BAD" ]; then
+              rollback "target=$TARGET_STATUS, HTTP=$HTTP_STATUS for $MAX_BAD checks in a row"
+            fi
+
             sleep 5
           done
 
           if [ "$OK" != "true" ]; then
-            rollback "Application health verification timed out or failed"
+            rollback "Never became healthy with HTTP 200 and the expected version"
           fi
 
           echo "===== DEPLOYMENT SUCCESSFUL ====="
           echo "$IDLE is live and serving $VERSION."
-          echo "HTTP status: 200"
-          echo "Target health: healthy"
           echo "Previous target group ($LIVE) remains available."
